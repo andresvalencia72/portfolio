@@ -1,0 +1,112 @@
+name: Capture PlantOps product film
+on:
+  push:
+    branches: [stage/chq-s02-plantops-static-20261211]
+    paths: ['.github/workflows/capture-plantops-film-20261211.yml']
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: andresvalencia72/plantops
+          ref: ba787f17dac13e6b65295b23e63f4769b518d62e
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install existing Playwright dependencies
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Record actual public demo interactions
+        working-directory: apps/web
+        run: |
+          mkdir -p "$RUNNER_TEMP/plantops-film"
+          node --input-type=module <<'JS'
+          import { chromium } from '@playwright/test'
+          import assert from 'node:assert/strict'
+          import { rename, writeFile } from 'node:fs/promises'
+          const output=process.env.RUNNER_TEMP+'/plantops-film'
+          const prefix='https://razonko.com/demos/plantops/'
+          const info=await (await fetch(prefix+'build-info.json')).json()
+          assert.equal(info.source,'ba787f17dac13e6b65295b23e63f4769b518d62e')
+          const browser=await chromium.launch({channel:'chrome',headless:true})
+          const manifest=[]
+          async function capture(name, action) {
+            const context=await browser.newContext({viewport:{width:1600,height:900},deviceScaleFactor:1,recordVideo:{dir:output,size:{width:1600,height:900}}})
+            const page=await context.newPage()
+            const errors=[], external=[]
+            page.on('pageerror',e=>errors.push(e.message))
+            page.on('request',r=>{if(!r.url().startsWith(prefix)) external.push(r.url())})
+            const video=page.video()
+            await page.goto(prefix,{waitUntil:'networkidle'})
+            await page.getByRole('heading',{name:'Vista general'}).waitFor()
+            // Cursor overlay is editorial capture instrumentation, not product UI.
+            await page.evaluate(()=>{
+              const cursor=document.createElement('div')
+              cursor.style.cssText='position:fixed;left:0;top:0;width:18px;height:18px;border:2px solid white;border-radius:50%;background:#2863eb;box-shadow:0 0 0 2px #2863eb55;z-index:2147483647;pointer-events:none;transform:translate(-50%,-50%);opacity:0'
+              document.body.append(cursor)
+              document.addEventListener('mousemove',e=>{cursor.style.left=e.clientX+'px';cursor.style.top=e.clientY+'px';cursor.style.opacity='1'})
+            })
+            const nav=page.getByRole('navigation',{name:'Navegación principal'})
+            const pause=ms=>page.waitForTimeout(ms)
+            const click=async locator=>{
+              await locator.waitFor()
+              const b=await locator.boundingBox()
+              assert.ok(b)
+              await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:18})
+              await pause(450)
+              await locator.click()
+              await pause(900)
+            }
+            const started=Date.now()
+            await action({page,nav,pause,click})
+            const ms=Date.now()-started
+            assert.deepEqual(errors,[])
+            assert.deepEqual(external,[])
+            await context.close()
+            await rename(await video.path(),output+'/'+name+'.webm')
+            manifest.push({name,actionDurationMs:ms,errors,external})
+          }
+          try {
+            await capture('01-dashboard',async({page,pause})=>{
+              await pause(3000)
+              await page.getByRole('button',{name:'Activar modo oscuro'}).hover()
+              await pause(600)
+              await page.getByRole('button',{name:'Activar modo oscuro'}).click()
+              await pause(3200)
+            })
+            await capture('02-assets-orders',async({page,nav,pause,click})=>{
+              await click(nav.getByRole('button',{name:'Activos',exact:true}))
+              await pause(1000)
+              await click(page.getByRole('button',{name:/Cinta transportadora/}))
+              const asset=page.getByRole('dialog',{name:'Ficha del activo'})
+              await asset.waitFor()
+              await pause(2200)
+              await click(asset.getByRole('button',{name:/Ajustar rodillos/}))
+              await page.getByRole('dialog').getByText('Historial de intervención').waitFor()
+              await pause(3000)
+            })
+            await capture('03-incident-report',async({page,nav,pause,click})=>{
+              await click(nav.getByRole('button',{name:'Incidencias',exact:true}))
+              await click(page.getByRole('button',{name:'Nueva incidencia'}))
+              await page.getByLabel('Activo afectado').selectOption('a-101')
+              await page.getByLabel('Título del problema').fill('Refrigeración anómala')
+              await page.getByLabel('Descripción').fill('Aviso de demostración durante el turno de mañana.')
+              await pause(2200)
+              await click(page.getByRole('button',{name:'Registrar aviso'}))
+              await page.getByRole('dialog').getByText('Refrigeración anómala',{exact:true}).waitFor()
+              await pause(2800)
+            })
+          } finally {await browser.close()}
+          await writeFile(output+'/capture.json',JSON.stringify({source:info.source,url:prefix,manifest},null,2))
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plantops-product-film-capture
+          path: ${{ runner.temp }}/plantops-film/
+          retention-days: 7
+          if-no-files-found: error
