@@ -321,3 +321,22 @@ img { max-width: 100%; display: block; }
 .resource-action .icon, .editorial-arrow .icon { vertical-align:-.16em; margin-left:.4em; }
 .nav-contact .icon { color:var(--red); }
 @media (prefers-reduced-motion: reduce) { .button .icon, .text-link .icon, .editorial-arrow .icon { transition:none; } }
+
+/* CHQ-S03: video and targeted WCAG AA contrast fixes; preserve the red brand. */
+.plantops-film { margin: 24px 0 0; max-width: 760px; min-width: 0; }
+.plantops-film video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #0d1c1c; border: 1px solid #434343; border-radius: 6px; }
+.plantops-film figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.plantops-film details { margin-top: 8px; color: var(--text); font-size: 14px; }
+.plantops-film summary { cursor: pointer; width: fit-content; font-weight: 650; }
+.plantops-film details p { margin: 8px 0 0; line-height: 1.65; }
+.plantops-film summary:focus-visible, .plantops-film video:focus-visible { outline: 3px solid #ff5149; outline-offset: 4px; }
+.section-kicker, .section-kicker > span, .case-kind, .experience-date { color: #ff5149; }
+.case-number { color: #ff5149 !important; }
+.button-primary:hover { background: #c60000; }
+.contact-section { background: #c60000; }
+.contact-section .section-kicker, .contact-section .section-kicker span, .contact-section p:not(.section-kicker) { color: #fff; }
+.contact-section a:focus-visible { outline-color: #fff; }
+.contact-watermark {
+  width: clamp(360px,45vw,720px); height: clamp(360px,45vw,720px);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 100'%3E%3Cpath fill='%230e0000' fill-opacity='.11' d='M9 10h38c23 0 35 13 35 32 0 15-8 26-21 30l25 28H60L37 74H30v26H9zm21 18v28h17c10 0 15-5 15-14s-5-14-15-14zM91 80h20v20H91z'/%3E%3C/svg%3E") right center / contain no-repeat;
+}
