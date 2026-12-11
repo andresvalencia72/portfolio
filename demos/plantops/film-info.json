@@ -1,0 +1,12 @@
+{
+  "source": "ba787f17dac13e6b65295b23e63f4769b518d62e",
+  "source_capture_run": 48775484331,
+  "original_r01_sha256": "641b4b96d51bc8caca63efda470ff954c22cf99f4ca20af9b2f8fdbc7c2d6fc9",
+  "web_sha256": "bb43940de112dbe8759430bddd5527e73b4ec4165ebcd5d6f2f595289c327eea",
+  "byte_identical": false,
+  "duration_seconds": 43.233333,
+  "width": 1920,
+  "height": 1080,
+  "audio": "silent",
+  "synthetic": true
+}
