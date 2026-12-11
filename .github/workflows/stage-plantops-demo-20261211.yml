@@ -1,0 +1,118 @@
+name: Stage synthetic PlantOps portfolio demo
+on:
+  push:
+    branches: [stage/chq-s02-plantops-static-20261211]
+    paths: ['.github/workflows/stage-plantops-demo-20261211.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: andresvalencia72/plantops
+          ref: ba787f17dac13e6b65295b23e63f4769b518d62e
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build explicit synthetic demo with relative assets
+        working-directory: source/apps/web
+        env:
+          VITE_PLANTOPS_APP_SURFACE: demo
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -- --base=./
+          mkdir -p "$RUNNER_TEMP/site/demos/plantops"
+          cp -R dist/. "$RUNNER_TEMP/site/demos/plantops/"
+          python3 - <<'PY'
+          import os, pathlib, json
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'site/demos/plantops'
+          assert not any(p.is_symlink() for p in root.rglob('*'))
+          for p in root.rglob('*'):
+              if p.is_file():
+                  assert p.suffix in {'.html', '.js', '.css', '.woff2'}, p
+          index = root / 'index.html'
+          html = index.read_text()
+          assert './assets/' in html and 'src="/assets/' not in html
+          policy = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">"""
+          assert '<head>' in html
+          index.write_text(html.replace('<head>', '<head>\n    ' + policy, 1))
+          (root/'build-info.json').write_text(json.dumps({'source':'ba787f17dac13e6b65295b23e63f4769b518d62e','surface':'synthetic-demo','network':'disabled-by-csp'},indent=2)+'\n')
+          PY
+      - name: Verify the exact nested static bundle in Chrome
+        working-directory: source/apps/web
+        run: |
+          python3 -m http.server 4187 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" > "$RUNNER_TEMP/plantops-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4187/demos/plantops/ >/dev/null && break; sleep 1; done
+          node --input-type=module <<'JS'
+          import { chromium } from '@playwright/test'
+          import assert from 'node:assert/strict'
+          const browser = await chromium.launch({channel:'chrome',headless:true})
+          try {
+            const page = await browser.newPage({viewport:{width:1440,height:900}})
+            const errors = [], external = []
+            const prefix = 'http://127.0.0.1:4187/demos/plantops/'
+            page.on('pageerror', e => errors.push(e.message))
+            page.on('request', r => {if (!r.url().startsWith(prefix)) external.push(r.url())})
+            const response = await page.goto(prefix+'?source=api')
+            assert.equal(response.status(),200)
+            await page.getByRole('heading',{name:'Vista general'}).waitFor()
+            const nav=page.getByRole('navigation',{name:'Navegación principal'})
+            await nav.getByRole('button',{name:'Activos',exact:true}).click()
+            await page.getByRole('heading',{name:'Activos',exact:true}).waitFor()
+            await page.getByRole('button',{name:/Cinta transportadora/}).click()
+            const asset=page.getByRole('dialog',{name:'Ficha del activo'})
+            await asset.waitFor()
+            await asset.getByRole('button',{name:/Ajustar rodillos/}).click()
+            await page.getByRole('dialog').getByText('Historial de intervención').waitFor()
+            await page.keyboard.press('Escape')
+            await nav.getByRole('button',{name:'Incidencias',exact:true}).click()
+            await page.getByRole('heading',{name:'Incidencias',exact:true}).waitFor()
+            await page.setViewportSize({width:375,height:812})
+            await page.getByRole('button',{name:'Abrir menú'}).click()
+            await page.getByRole('dialog',{name:'Navegación móvil'}).getByRole('button',{name:'Órdenes de trabajo',exact:true}).click()
+            await page.getByRole('heading',{name:'Órdenes de trabajo',exact:true}).waitFor()
+            assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+            assert.deepEqual(errors,[])
+            assert.deepEqual(external,[])
+            console.log('PASS: exact nested static build; desktop asset-to-order, incident list, mobile navigation, no page errors or off-path requests')
+          } finally {await browser.close()}
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plantops-static-stage
+          path: ${{ runner.temp }}/site/demos/plantops/
+          retention-days: 7
+          if-no-files-found: error
+  stage:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: stage/chq-s02-plantops-static-20261211
+      - name: Require empty destination
+        run: test ! -e demos/plantops
+      - uses: actions/download-artifact@v4
+        with:
+          name: plantops-static-stage
+          path: demos/plantops
+      - name: Commit only the verified synthetic subtree to staging
+        run: |
+          test -f demos/plantops/index.html
+          test -f demos/plantops/build-info.json
+          git add -- demos/plantops
+          git diff --cached --name-only | awk '!/^demos\/plantops\//{bad=1} END{exit bad}'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: stage verified synthetic PlantOps static bundle"
+          git push origin HEAD:refs/heads/stage/chq-s02-plantops-static-20261211
