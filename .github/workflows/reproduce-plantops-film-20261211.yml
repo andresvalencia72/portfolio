@@ -1,0 +1,98 @@
+name: Reproduce archived PlantOps film for web
+on:
+  push:
+    branches: [stage/chq-s02-plantops-static-20261211]
+    paths: ['.github/workflows/reproduce-plantops-film-20261211.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: plantops-product-film-capture
+          run-id: 48775484331
+          github-token: ${{ github.token }}
+          path: tools/plantops-film/raw
+      - uses: actions/download-artifact@v4
+        with:
+          name: plantops-public-evidence
+          run-id: 48773598208
+          github-token: ${{ github.token }}
+          path: tools/plantops-film/stills
+      - name: Check existing footage and rendering requirements
+        run: |
+          test -f tools/plantops-film/raw/capture.json
+          python3 - <<'PY'
+          import json, pathlib
+          p=pathlib.Path('tools/plantops-film/raw')
+          m=json.loads((p/'capture.json').read_text())
+          assert m['source']=='ba787f17dac13e6b65295b23e63f4769b518d62e'
+          assert len(m['manifest'])==3 and all(not x['errors'] and not x['external'] for x in m['manifest'])
+          PY
+          command -v ffmpeg
+          command -v ffprobe
+          test -f /usr/share/fonts/truetype/lato/Lato-Heavy.ttf || (sudo apt-get update && sudo apt-get install -y fonts-lato)
+          python3 -c 'import PIL' || python3 -m pip install --break-system-packages Pillow
+      - name: Reproduce r01 edit from original footage
+        run: |
+          python3 tools/plantops-film/edit.py tools/plantops-film/raw
+          mkdir -p "$RUNNER_TEMP/film"
+          cp tools/PlantOps_Demo_Profesional_CHQ_S03.mp4 "$RUNNER_TEMP/film/film.mp4"
+          ffmpeg -hide_banner -loglevel error -y -i tools/plantops-film/render/intro.png -vf scale=960:540 -frames:v 1 -c:v libwebp -quality 85 "$RUNNER_TEMP/film/film-poster.webp"
+          ffmpeg -hide_banner -loglevel error -xerror -i "$RUNNER_TEMP/film/film.mp4" -f null -
+          python3 - <<'PY'
+          import json, pathlib, os, subprocess, hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'film'
+          v=p/'film.mp4'
+          info=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(v)]))
+          streams=info['streams']
+          assert len(streams)==1 and streams[0]['codec_name']=='h264'
+          assert (streams[0]['width'],streams[0]['height'])==(1920,1080)
+          assert streams[0]['pix_fmt']=='yuv420p' and streams[0]['r_frame_rate']=='30/1'
+          duration=float(info['format']['duration'])
+          assert 40<=duration<=46 and v.stat().st_size<5_000_000
+          digest=hashlib.sha256(v.read_bytes()).hexdigest()
+          original='641b4b96d51bc8caca63efda470ff954c22cf99f4ca20af9b2f8fdbc7c2d6fc9'
+          (p/'film-info.json').write_text(json.dumps({'source':'ba787f17dac13e6b65295b23e63f4769b518d62e','source_capture_run':48775484331,'original_r01_sha256':original,'web_sha256':digest,'byte_identical':digest==original,'duration_seconds':duration,'width':1920,'height':1080,'audio':'silent','synthetic':True},indent=2)+'\n')
+          print('PASS: full decode, 1080p30 H.264, duration',duration,'sha256',digest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plantops-film-web
+          path: ${{ runner.temp }}/film/
+          retention-days: 7
+          if-no-files-found: error
+  stage:
+    needs: render
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: stage/chq-s02-plantops-static-20261211
+      - name: Guard new film paths
+        run: |
+          test ! -e demos/plantops/film.mp4
+          test ! -e demos/plantops/film-poster.webp
+          test ! -e demos/plantops/film-info.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: plantops-film-web
+          path: demos/plantops
+      - name: Stage verified web film only
+        run: |
+          git add -- demos/plantops/film.mp4 demos/plantops/film-poster.webp demos/plantops/film-info.json
+          git diff --cached --name-only | awk '!/^demos\/plantops\/film(-poster\.webp|-info\.json|\.mp4)$/{bad=1} END{exit bad}'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: stage verified web film from existing capture"
+          git push origin HEAD:refs/heads/stage/chq-s02-plantops-static-20261211
