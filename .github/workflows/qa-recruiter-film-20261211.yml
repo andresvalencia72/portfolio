@@ -1,0 +1,104 @@
+name: Verify recruiter film candidate
+on:
+  push:
+    branches: [stage/chq-s02-plantops-static-20261211]
+    paths: ['.github/workflows/qa-recruiter-film-20261211.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: andresvalencia72/portfolio
+          ref: 2cda485cfc3cb7ab8c1388dddc24763be9d68f6c
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: andresvalencia72/plantops
+          ref: ba787f17dac13e6b65295b23e63f4769b518d62e
+          path: tools-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install existing browser dependencies and axe
+        working-directory: tools-source/apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund axe-core@4.14.0
+      - name: Verify static candidate in Chrome
+        working-directory: tools-source/apps/web
+        run: |
+          mkdir -p "$RUNNER_TEMP/qa-film"
+          python3 -m http.server 4187 --bind 127.0.0.1 --directory "$GITHUB_WORKSPACE/candidate" > "$RUNNER_TEMP/http-film.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4187/ >/dev/null && break; sleep 1; done
+          node --input-type=module <<'JS'
+          import { chromium } from '@playwright/test'
+          import assert from 'node:assert/strict'
+          import { writeFile } from 'node:fs/promises'
+          import { createRequire } from 'node:module'
+          const require=createRequire(import.meta.url)
+          const out=process.env.RUNNER_TEMP+'/qa-film'
+          const origin='http://127.0.0.1:4187'
+          const browser=await chromium.launch({channel:'chrome',headless:true})
+          const report={revision:'2cda485cfc3cb7ab8c1388dddc24763be9d68f6c',viewports:[]}
+          try {
+            for(const [width,height] of [[1440,900],[390,844]]){
+              const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce'})
+              const errors=[],media=[]
+              page.on('pageerror',e=>errors.push(e.message))
+              page.on('request',r=>{if(r.url().endsWith('/film.mp4'))media.push(r.url())})
+              assert.equal((await page.goto(origin+'/',{waitUntil:'load'})).status(),200)
+              await page.getByRole('link',{name:'Explorar mi trabajo'}).click()
+              assert.equal(new URL(page.url()).hash,'#trabajo')
+              assert.equal(await page.locator('#trabajo .case-card').count(),2)
+              await page.getByRole('link',{name:'Proyectos',exact:true}).click()
+              const video=page.locator('.plantops-film video')
+              await video.scrollIntoViewIfNeeded()
+              assert.equal(await video.getAttribute('preload'),'none')
+              assert.equal(await video.getAttribute('autoplay'),null)
+              assert.equal(media.length,0,'film should not load before playback')
+              assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+              await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')})
+              const axe=await page.evaluate(async()=>await window.axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}}))
+              const violations=axe.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))}))
+              console.log(JSON.stringify({width,violations}))
+              assert.deepEqual(violations,[])
+              await page.getByText('Descripción del vídeo',{exact:true}).click()
+              assert.equal(await page.locator('.plantops-film details').getAttribute('open'),'')
+              await page.getByText('Descripción del vídeo',{exact:true}).click()
+              await video.evaluate(async v=>{await v.play()})
+              await page.waitForFunction(()=>document.querySelector('.plantops-film video').currentTime>0.5)
+              const mediaInfo=await video.evaluate(v=>{v.pause();return {duration:v.duration,width:v.videoWidth,height:v.videoHeight,currentTime:v.currentTime,paused:v.paused}})
+              assert.equal(mediaInfo.width,1920)
+              assert.equal(mediaInfo.height,1080)
+              assert.ok(mediaInfo.duration>40&&mediaInfo.duration<46)
+              assert.ok(media.length>0)
+              await video.evaluate(v=>{v.currentTime=15})
+              await page.waitForFunction(()=>!document.querySelector('.plantops-film video').seeking)
+              await page.screenshot({path:out+'/film-'+width+'.png',animations:'disabled'})
+              await page.getByRole('navigation',{name:'Navegación principal'}).getByRole('link',{name:/Contacto/}).click()
+              assert.equal(new URL(page.url()).hash,'#contacto')
+              assert.equal(await page.getByRole('link',{name:/Hablemos en LinkedIn/}).getAttribute('href'),'https://www.linkedin.com/in/andres-felipe-valencia-ariza/')
+              assert.equal(await page.locator('#contacto').getByRole('link',{name:/Ver GitHub/}).getAttribute('href'),'https://github.com/andresvalencia72')
+              await page.screenshot({path:out+'/contact-'+width+'.png',animations:'disabled'})
+              assert.deepEqual(errors,[])
+              report.viewports.push({width,height,violations,mediaInfo,mediaRequests:media.length,errors})
+              await page.close()
+            }
+          } finally {await browser.close()}
+          await writeFile(out+'/qa.json',JSON.stringify(report,null,2))
+          console.log(JSON.stringify(report))
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recruiter-film-candidate
+          path: ${{ runner.temp }}/qa-film/
+          retention-days: 7
+          if-no-files-found: error
