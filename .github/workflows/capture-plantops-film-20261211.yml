@@ -21,6 +21,9 @@ jobs:
       - name: Install existing Playwright dependencies
         working-directory: apps/web
         run: npm ci --no-audit --no-fund
+      - name: Install Playwright video encoder
+        working-directory: apps/web
+        run: npx playwright install ffmpeg
       - name: Record actual public demo interactions
         working-directory: apps/web
         run: |
