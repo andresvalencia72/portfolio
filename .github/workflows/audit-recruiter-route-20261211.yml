@@ -1,0 +1,90 @@
+name: Audit live recruiter route
+on:
+  push:
+    branches: [stage/chq-s02-plantops-static-20261211]
+    paths: ['.github/workflows/audit-recruiter-route-20261211.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: andresvalencia72/plantops
+          ref: ba787f17dac13e6b65295b23e63f4769b518d62e
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install browser and accessibility audit dependencies
+        working-directory: apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund axe-core@4.14.0
+      - name: Audit live portfolio without submitting forms or personal data
+        working-directory: apps/web
+        run: |
+          mkdir -p "$RUNNER_TEMP/recruiter-audit"
+          node --input-type=module <<'JS'
+          import { chromium } from '@playwright/test'
+          import assert from 'node:assert/strict'
+          import { writeFile } from 'node:fs/promises'
+          import { createRequire } from 'node:module'
+          const require=createRequire(import.meta.url)
+          const out=process.env.RUNNER_TEMP+'/recruiter-audit'
+          const origin='https://razonko.com'
+          const browser=await chromium.launch({channel:'chrome',headless:true})
+          const report={date:'2026-12-11',url:origin,viewports:[],links:[]}
+          try {
+            for(const [width,height] of [[1440,900],[390,844]]){
+              const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce'})
+              const errors=[],failed=[]
+              page.on('pageerror',e=>errors.push(e.message))
+              page.on('requestfailed',r=>failed.push({url:r.url(),error:r.failure()?.errorText}))
+              const start=Date.now()
+              const response=await page.goto(origin+'/',{waitUntil:'load'})
+              assert.equal(response.status(),200)
+              await page.getByRole('heading',{level:1}).waitFor()
+              assert.match(await page.getByRole('heading',{level:1}).innerText(),/Soy Andrés/)
+              await page.getByRole('link',{name:'Explorar mi trabajo'}).click()
+              assert.equal(new URL(page.url()).hash,'#trabajo')
+              assert.equal(await page.locator('#trabajo .case-card').count(),2)
+              await page.getByRole('link',{name:'Proyectos',exact:true}).click()
+              assert.equal(new URL(page.url()).hash,'#proyectos')
+              const link=page.getByRole('link',{name:/Abrir demo interactiva/})
+              assert.equal(await link.evaluate(a=>a.href),origin+'/demos/plantops/')
+              await page.getByRole('navigation',{name:'Navegación principal'}).getByRole('link',{name:/Contacto/}).click()
+              assert.equal(new URL(page.url()).hash,'#contacto')
+              const linkedin=await page.getByRole('link',{name:/Hablemos en LinkedIn/}).getAttribute('href')
+              const github=await page.locator('#contacto').getByRole('link',{name:/Ver GitHub/}).getAttribute('href')
+              assert.equal(linkedin,'https://www.linkedin.com/in/andres-felipe-valencia-ariza/')
+              assert.equal(github,'https://github.com/andresvalencia72')
+              const routeMs=Date.now()-start
+              assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+              const metrics=await page.evaluate(()=>{const n=performance.getEntriesByType('navigation')[0];return {loadMs:Math.round(n.loadEventEnd),transferBytes:Math.round(n.transferSize+performance.getEntriesByType('resource').reduce((s,r)=>s+r.transferSize,0)),domContentLoadedMs:Math.round(n.domContentLoadedEventEnd)}})
+              await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')})
+              const axe=await page.evaluate(async()=>await window.axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}}))
+              const violations=axe.violations.map(v=>({id:v.id,impact:v.impact,description:v.description,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))}))
+              await page.goto(origin+'/')
+              await page.keyboard.press('Tab')
+              const firstFocus=await page.evaluate(()=>({text:document.activeElement?.textContent?.trim(),href:document.activeElement?.getAttribute('href')}))
+              assert.equal(firstFocus.href,'#contenido')
+              const localLinks=await page.locator('a[href]').evaluateAll(els=>[...new Set(els.map(a=>a.href))].filter(s=>s.startsWith(location.origin+'/')).map(s=>s.split('#')[0]).filter((s,i,a)=>a.indexOf(s)===i))
+              if(width===1440){
+                for(const url of localLinks){const res=await page.request.get(url,{timeout:15000});report.links.push({url,status:res.status()})}
+              }
+              report.viewports.push({width,height,routeMs,metrics,firstFocus,linkedin,github,errors,failed,violations})
+              await page.close()
+            }
+          } finally {await browser.close()}
+          await writeFile(out+'/audit.json',JSON.stringify(report,null,2))
+          console.log(JSON.stringify(report))
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recruiter-route-audit
+          path: ${{ runner.temp }}/recruiter-audit/
+          if-no-files-found: error
+          retention-days: 7
